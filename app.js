@@ -8,13 +8,13 @@ const STORE='dell7560-cloud-config-v2';
 const TEMP_SECRET='dell7560-mqtt-session-v2';
 const THEME='tunglam-dell-theme-v2';
 const PRESENCE_ID='FFFFFFFFFFFFFFFF';
-const BROKER_HOST='broker.example.invalid';
+const SESSION_CONFIG='wol-remote-session-config-v3';
 const SCHEDULE_MIN=120;
 const SCHEDULE_MAX=24*3600;
 const ACK_WAIT_MS=13000;
 let mqttClient=null,connected=false,espOnline=false,agentOnline=false;
 let timerSupported=false,lockSupported=false,shutdownDeadline=null,shutdownKind=null;
-let pending=null,prefix='home/example-device',delayMinutes=15;
+let pending=null,prefix='',delayMinutes=15;
 let eventCounter=0,lastStateAt=0,lastAgentHeartbeatAt=0;
 
 const fmtTime=()=>new Date().toLocaleTimeString('vi-VN',{hour12:false});
@@ -397,18 +397,36 @@ function getInput(){
  return {host,user,password,topic};
 }
 function saveConfig(c){
- localStorage.setItem(STORE,JSON.stringify({...c,password:$('remember').checked?c.password:''}));
- if($('remember').checked)sessionStorage.removeItem(TEMP_SECRET);
- else sessionStorage.setItem(TEMP_SECRET,c.password);
+ const {host,user,topic,password}=c;
+ const config={host,user,topic};
+ // Remember connection metadata only; keep the password in this tab's session.
+ sessionStorage.setItem(SESSION_CONFIG,JSON.stringify(config));
+ sessionStorage.setItem(TEMP_SECRET,password);
+ if($('remember').checked)localStorage.setItem(STORE,JSON.stringify(config));
+ else localStorage.removeItem(STORE);
 }
 function loadConfig(){
  try{
+  // Migrate existing connection settings without retaining old saved passwords.
+  for(const key of [STORE,'dell7560-cloud-config-v1']){
+   const raw=localStorage.getItem(key);
+   if(!raw)continue;
+   try{
+    const old=JSON.parse(raw);
+    if(old&&typeof old==='object'){
+     delete old.password;
+     localStorage.setItem(key,JSON.stringify(old));
+    }else localStorage.removeItem(key);
+   }catch{localStorage.removeItem(key)}
+  }
   const saved=JSON.parse(localStorage.getItem(STORE)||'{}');
-  $('host').value=saved.host||BROKER_HOST;$('user').value=saved.user||'device-user';
-  $('topic').value=saved.topic||'home/example-device';
-  $('pass').value=saved.password||sessionStorage.getItem(TEMP_SECRET)||'';
-  $('remember').checked=!!saved.password;
-  return !!$('pass').value;
+  const current=JSON.parse(sessionStorage.getItem(SESSION_CONFIG)||'null')||saved;
+  $('host').value=current.host||'';
+  $('user').value=current.user||'';
+  $('topic').value=current.topic||'';
+  $('pass').value=sessionStorage.getItem(TEMP_SECRET)||'';
+  $('remember').checked=!!(saved.host&&saved.user&&saved.topic);
+  return !!($('host').value&&$('user').value&&$('topic').value&&$('pass').value);
  }catch{return false}
 }
 function connect(){
@@ -641,7 +659,7 @@ function init(){
   },5000);
   setInterval(renderCountdown,1000);
   renderCountdown();updateState();refreshSchedulePreview();renderMonitor();renderBuzzer();
-  if(loadConfig())connect();else openSettings(false);
+  if(loadConfig())connect();else openSettings(!($('host').value&&$('user').value&&$('topic').value));
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();

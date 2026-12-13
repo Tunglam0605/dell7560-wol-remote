@@ -106,3 +106,7 @@ Trang điều khiển HTTPS: https://tunglam0605.github.io/dell7560-wol-remote/
 - Còi trực tiếp GPIO4 cần xác nhận dòng điện phần cứng trước khi sử dụng lâu dài.
 
 **Lưu ý:** Bản v4.6.1 chỉ thay đổi dashboard và tài liệu. Không thay đổi logic firmware WOL/MQTT/buzzer hoặc Windows Agent.
+
+## Connection configuration
+
+Enter your own broker hostname, MQTT username, password and topic prefix in Settings. No deployment-specific defaults are shipped. Optional remembered settings contain only host, username and topic; the password is held in sessionStorage for the current browser tab. Legacy saved password fields are removed when the updated page loads. Use a private browser session on shared devices.
