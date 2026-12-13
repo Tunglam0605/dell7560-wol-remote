@@ -4,8 +4,8 @@
  */
 (()=>{
 const $=id=>document.getElementById(id);
-const STORE='dell7560-cloud-config-v1';
-const TEMP_SECRET='dell7560-mqtt-session';
+const STORE='dell7560-cloud-config-v2';
+const TEMP_SECRET='dell7560-mqtt-session-v2';
 const THEME='tunglam-dell-theme-v2';
 const PRESENCE_ID='FFFFFFFFFFFFFFFF';
 const BROKER_HOST='broker.example.invalid';
