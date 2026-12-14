@@ -6,6 +6,7 @@
 const $=id=>document.getElementById(id);
 const STORE='dell7560-cloud-config-v2';
 const TEMP_SECRET='dell7560-mqtt-session-v2';
+const REMEMBERED_LOGIN='dell7560-wol-remote-login-v1';
 const THEME='tunglam-dell-theme-v2';
 const PRESENCE_ID='FFFFFFFFFFFFFFFF';
 const SESSION_CONFIG='wol-remote-session-config-v3';
@@ -396,18 +397,35 @@ function getInput(){
  if(!/^[A-Za-z0-9_/-]{3,100}$/.test(topic))throw Error('Topic prefix không hợp lệ');
  return {host,user,password,topic};
 }
-function saveConfig(c){
+// Credentials are scoped to the broker/account/topic and saved only after CONNACK success.
+function sameConfig(a,b){
+ return !!(a&&b&&a.host===b.host&&a.user===b.user&&a.topic===b.topic);
+}
+function readSaved(storage,key){
+ try{return JSON.parse(storage.getItem(key)||'null')}catch{return null}
+}
+function clearRememberedLogin(){
+ try{localStorage.removeItem(REMEMBERED_LOGIN)}catch{}
+}
+function saveConfig(c,rememberConfig,rememberLogin){
  const {host,user,topic,password}=c;
  const config={host,user,topic};
- // Remember connection metadata only; keep the password in this tab's session.
- sessionStorage.setItem(SESSION_CONFIG,JSON.stringify(config));
- sessionStorage.setItem(TEMP_SECRET,password);
- if($('remember').checked)localStorage.setItem(STORE,JSON.stringify(config));
- else localStorage.removeItem(STORE);
+ try{
+  sessionStorage.setItem(SESSION_CONFIG,JSON.stringify(config));
+  sessionStorage.setItem(TEMP_SECRET,password);
+ }catch{}
+ try{
+  if(rememberConfig||rememberLogin)localStorage.setItem(STORE,JSON.stringify(config));
+  else localStorage.removeItem(STORE);
+  if(rememberLogin)localStorage.setItem(REMEMBERED_LOGIN,JSON.stringify({...config,password}));
+  else clearRememberedLogin();
+ }catch{
+  log('warn','Trình duyệt không cho phép lưu đăng nhập lâu dài.');
+ }
 }
 function loadConfig(){
  try{
-  // Migrate existing connection settings without retaining old saved passwords.
+  // Never restore credentials from the legacy, pre-opt-in storage format.
   for(const key of [STORE,'dell7560-cloud-config-v1']){
    const raw=localStorage.getItem(key);
    if(!raw)continue;
@@ -419,20 +437,45 @@ function loadConfig(){
     }else localStorage.removeItem(key);
    }catch{localStorage.removeItem(key)}
   }
-  const saved=JSON.parse(localStorage.getItem(STORE)||'{}');
-  const current=JSON.parse(sessionStorage.getItem(SESSION_CONFIG)||'null')||saved;
-  $('host').value=current.host||'';
-  $('user').value=current.user||'';
-  $('topic').value=current.topic||'';
-  $('pass').value=sessionStorage.getItem(TEMP_SECRET)||'';
-  $('remember').checked=!!(saved.host&&saved.user&&saved.topic);
-  return !!($('host').value&&$('user').value&&$('topic').value&&$('pass').value);
- }catch{return false}
+ }catch{}
+ const saved=readSaved(localStorage,STORE);
+ const session=readSaved(sessionStorage,SESSION_CONFIG);
+ const login=readSaved(localStorage,REMEMBERED_LOGIN);
+ const current=session||saved||login||{};
+ const trusted=sameConfig(current,login)&&typeof login.password==='string'&&!!login.password;
+ let password='';
+ try{if(session)password=sessionStorage.getItem(TEMP_SECRET)||''}catch{}
+ $('host').value=current.host||'';
+ $('user').value=current.user||'';
+ $('topic').value=current.topic||'';
+ $('pass').value=password||(trusted?login.password:'');
+ $('remember').checked=!!(saved?.host&&saved?.user&&saved?.topic)||trusted;
+ $('rememberLogin').checked=trusted;
+ return !!($('host').value&&$('user').value&&$('topic').value&&$('pass').value);
+}
+function clearSessionLogin(){
+ try{sessionStorage.removeItem(TEMP_SECRET)}catch{}
+}
+function forgetLogin(){
+ clearRememberedLogin();
+ clearSessionLogin();
+ const previous=mqttClient;
+ mqttClient=null;
+ if(previous){try{previous.end(true)}catch{}}
+ connected=false;espOnline=false;agentOnline=false;timerSupported=false;lockSupported=false;
+ pending=null;buzzerState=null;buzzerUpdated=0;
+ $('pass').value='';$('rememberLogin').checked=false;
+ updateState();renderBuzzer();openSettings(false);
+ log('info','Đã xóa đăng nhập trên trình duyệt này.');
 }
 function connect(){
  let cfg;try{cfg=getInput()}catch(e){log('error',e.message);openSettings(!e.message.includes('mật khẩu'));return}
  if(typeof mqtt==='undefined'){log('error','Thiếu thư viện MQTT.js');return}
- saveConfig(cfg);if(mqttClient){try{mqttClient.end(true)}catch{}}
+ const rememberLogin=$('rememberLogin').checked;
+ const rememberConfig=$('remember').checked||rememberLogin;
+ if(!rememberLogin)clearRememberedLogin();
+ let firstConnection=true;
+ if(mqttClient){try{mqttClient.end(true)}catch{}}
  connected=false;espOnline=false;agentOnline=false;timerSupported=false;lockSupported=false;
  buzzerState=null;buzzerUpdated=0;renderBuzzer();
  pending=null;prefix=cfg.topic;updateState();
@@ -445,6 +488,10 @@ function connect(){
  mqttClient=c;
  c.on('connect',()=>{
    if(c!==mqttClient)return;
+   if(firstConnection){
+     firstConnection=false;
+     saveConfig(cfg,rememberConfig,rememberLogin&&$('rememberLogin').checked);
+   }
    connected=true;espOnline=false;agentOnline=false;timerSupported=false;
    updateState();log('success','Đã kết nối EMQX Cloud');
    c.subscribe([prefix+'/status',prefix+'/ack'],{qos:1},(err,grants)=>{
@@ -506,7 +553,20 @@ function connect(){
  });
  c.on('reconnect',()=>{if(c!==mqttClient)return;connected=false;espOnline=false;agentOnline=false;timerSupported=false;lockSupported=false;updateState();log('warn','Đang kết nối lại Cloud...');});
  c.on('close',()=>{if(c!==mqttClient)return;connected=false;espOnline=false;agentOnline=false;timerSupported=false;lockSupported=false;updateState();});
- c.on('error',e=>{if(c===mqttClient)log('error','MQTT/TLS: '+String(e.code||e.message).slice(0,100))});
+ c.on('error',e=>{
+   if(c!==mqttClient)return;
+   log('error','MQTT/TLS: '+String(e.code||e.message).slice(0,100));
+   // MQTT 3/5 authentication rejection: never loop on invalid saved credentials.
+   if([4,5,134,135].includes(Number(e.code))){
+     clearRememberedLogin();clearSessionLogin();
+     mqttClient=null;
+     try{c.end(true)}catch{}
+     connected=false;espOnline=false;agentOnline=false;timerSupported=false;lockSupported=false;
+     pending=null;$('pass').value='';$('rememberLogin').checked=false;
+     updateState();openSettings(false);
+     log('warn','MQTT từ chối xác thực. Vui lòng nhập lại mật khẩu.');
+   }
+ });
  $('settings').close();
 }
 function command(action,target){
@@ -567,6 +627,16 @@ function init(){
   $('pass').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();connect()} });
   $('configClose').addEventListener('click',()=>$('settings').close());
   $('connect').addEventListener('click',connect);
+  $('forgetLogin').addEventListener('click',forgetLogin);
+  $('rememberLogin').addEventListener('change',()=>{
+    if($('rememberLogin').checked)$('remember').checked=true;
+    else clearRememberedLogin();
+  });
+  $('remember').addEventListener('change',()=>{
+    if(!$('remember').checked){
+      $('rememberLogin').checked=false;clearRememberedLogin();
+    }
+  });
   $('reconnect').addEventListener('click',()=>{if($('pass').value)connect();else openSettings(false)});
   $('wake').addEventListener('click',()=>command('WAKE'));
   $('buzzerTest').addEventListener('click',()=>buzzerAction('MELODY_TEST'));
